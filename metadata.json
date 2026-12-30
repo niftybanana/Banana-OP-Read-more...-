@@ -1,0 +1,6 @@
+{
+  "name": "Global Banana",
+  "description": "An interactive 3D banana clicker that adds $1 to a shared global count once every 24 hours per person.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

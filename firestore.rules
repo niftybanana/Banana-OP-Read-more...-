@@ -1,0 +1,157 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened primitives
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Validation blueprint: GlobalCounter (/globals/banana)
+    function isValidGlobalCounter(data) {
+      return data.keys().hasAll(['count', 'totalClicks', 'updatedAt', 'lastClickAt'])
+        && data.keys().hasOnly(['count', 'totalClicks', 'updatedAt', 'lastClickAt'])
+        && data.count is int
+        && data.count >= 1
+        && data.totalClicks is int
+        && data.totalClicks >= 1
+        && data.count == data.totalClicks
+        && data.updatedAt is timestamp
+        && data.lastClickAt is timestamp;
+    }
+
+    // Validation blueprint: UserClickRecord (/clicks/{userId})
+    function isValidClickRecord(data) {
+      return data.keys().hasAll(['userId', 'lastClickAt', 'totalUserClicks', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'lastClickAt', 'totalUserClicks', 'updatedAt'])
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.lastClickAt is timestamp
+        && data.totalUserClicks is int
+        && data.totalUserClicks >= 1
+        && data.updatedAt is timestamp;
+    }
+
+    // Action helpers for atomic cross-document sync
+    function isGlobalInitialClick() {
+      return !exists(/databases/$(database)/documents/globals/banana)
+        && getAfter(/databases/$(database)/documents/globals/banana).data.count == 1
+        && getAfter(/databases/$(database)/documents/globals/banana).data.totalClicks == 1
+        && getAfter(/databases/$(database)/documents/globals/banana).data.lastClickAt == request.time;
+    }
+
+    function isGlobalIncrementedByOne() {
+      return exists(/databases/$(database)/documents/globals/banana)
+        && getAfter(/databases/$(database)/documents/globals/banana).data.count
+          == get(/databases/$(database)/documents/globals/banana).data.count + 1
+        && getAfter(/databases/$(database)/documents/globals/banana).data.totalClicks
+          == get(/databases/$(database)/documents/globals/banana).data.totalClicks + 1
+        && getAfter(/databases/$(database)/documents/globals/banana).data.lastClickAt == request.time;
+    }
+
+    function isGlobalCreateAction() {
+      return incoming().count == 1
+        && incoming().totalClicks == 1
+        && incoming().updatedAt == request.time
+        && incoming().lastClickAt == request.time
+        && existsAfter(/databases/$(database)/documents/clicks/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/clicks/$(request.auth.uid)).data.lastClickAt == request.time;
+    }
+
+    function isGlobalIncrementAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['count', 'totalClicks', 'updatedAt', 'lastClickAt'])
+        && incoming().count == existing().count + 1
+        && incoming().totalClicks == existing().totalClicks + 1
+        && incoming().updatedAt == request.time
+        && incoming().lastClickAt == request.time
+        && existsAfter(/databases/$(database)/documents/clicks/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/clicks/$(request.auth.uid)).data.lastClickAt == request.time;
+    }
+
+    function isCooldownElapsed() {
+      return request.time >= existing().lastClickAt + duration.value(24, 'h');
+    }
+
+    function isUserRepeatClickAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['lastClickAt', 'totalUserClicks', 'updatedAt'])
+        && incoming().userId == existing().userId
+        && incoming().totalUserClicks == existing().totalUserClicks + 1
+        && incoming().lastClickAt == request.time
+        && incoming().updatedAt == request.time
+        && isCooldownElapsed()
+        && isGlobalIncrementedByOne();
+    }
+
+    // Public non-PII global banana counter (single document: 'banana')
+    match /globals/{globalId} {
+      allow get: if isValidId(globalId) && globalId == 'banana';
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(globalId)
+        && globalId == 'banana'
+        && isValidGlobalCounter(incoming())
+        && isGlobalCreateAction();
+
+      allow update: if isVerifiedUser()
+        && isValidId(globalId)
+        && globalId == 'banana'
+        && isValidGlobalCounter(incoming())
+        && isGlobalIncrementAction();
+
+      allow delete: if false;
+    }
+
+    // Private per-user cooldown state
+    match /clicks/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidClickRecord(incoming())
+        && incoming().totalUserClicks == 1
+        && incoming().lastClickAt == request.time
+        && incoming().updatedAt == request.time
+        && (isGlobalInitialClick() || isGlobalIncrementedByOne());
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidClickRecord(incoming())
+        && isUserRepeatClickAction();
+
+      allow delete: if false;
+    }
+  }
+}

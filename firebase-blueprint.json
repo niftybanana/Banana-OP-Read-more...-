@@ -1,0 +1,73 @@
+{
+  "entities": {
+    "GlobalCounter": {
+      "title": "GlobalCounter",
+      "description": "Shared non-PII global banana click counter incremented by $1 per eligible user click.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "description": "Current global dollar count ($1 per click)."
+        },
+        "totalClicks": {
+          "type": "integer",
+          "description": "Total valid global clicks recorded."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        },
+        "lastClickAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest click."
+        }
+      },
+      "required": ["count", "totalClicks", "updatedAt", "lastClickAt"]
+    },
+    "UserClickRecord": {
+      "title": "UserClickRecord",
+      "description": "Private per-user click cooldown document enforcing one click every 24 hours.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "lastClickAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent click."
+        },
+        "totalUserClicks": {
+          "type": "integer",
+          "description": "Total clicks contributed by this user."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last record update."
+        }
+      },
+      "required": ["userId", "lastClickAt", "totalUserClicks", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/globals/{globalId}": {
+      "schema": {
+        "$ref": "#/entities/GlobalCounter"
+      },
+      "description": "Publicly readable non-PII global banana counter document (ID: 'banana')."
+    },
+    "/clicks/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserClickRecord"
+      },
+      "description": "Owner-only click cooldown document enforcing one global click per 24 hours per authenticated user."
+    }
+  }
+}
